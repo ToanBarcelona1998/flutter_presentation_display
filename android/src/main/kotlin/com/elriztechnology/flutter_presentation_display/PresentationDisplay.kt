@@ -1,0 +1,122 @@
+package com.elriztechnology.flutter_presentation_display
+
+import android.app.Presentation
+import android.content.Context
+import android.os.Bundle
+import android.util.Log
+import android.view.Display
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import io.flutter.embedding.android.FlutterView
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.FlutterInjector
+
+class PresentationDisplay(
+    private val activityContext: Context,
+    displayContext: Context,
+    private val tag: String,
+    display: Display,
+    private val dataCallback: (Any?) -> Unit
+) : Presentation(displayContext, display) {
+
+    private var flutterView: FlutterView? = null
+    private var methodChannel: MethodChannel? = null
+
+    companion object {
+        private const val TAG = "PresentationDisplay"
+        private const val CHANNEL_NAME = "main_display_channel"
+        private const val METHOD_TRANSFER_DATA = "transferDataToMain"
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val container = FrameLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        setContentView(container)
+
+        val flutterEngine = FlutterEngineCache.getInstance().get(tag)
+        if (flutterEngine == null) {
+            Log.e(TAG, "FlutterEngine not found in cache with tag: $tag")
+            return
+        }
+
+        setupFlutterView(container, flutterEngine)
+        setupMethodChannel(flutterEngine)
+    }
+
+    private fun setupFlutterView(container: FrameLayout, flutterEngine: FlutterEngine) {
+        Log.i(TAG, "Setting up FlutterView for presentation display (Using DisplayContext)")
+        val view = FlutterView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        flutterView = view
+        container.addView(view)
+
+        Log.i(TAG, "Attaching FlutterView to FlutterEngine")
+        view.attachToFlutterEngine(flutterEngine)
+        
+        // Force resume the engine to trigger platform views setup
+        flutterEngine.lifecycleChannel.appIsResumed()
+        
+        if (!flutterEngine.dartExecutor.isExecutingDart) {
+            Log.i(TAG, "Starting Dart execution for secondary engine")
+            val loader = FlutterInjector.instance().flutterLoader()
+            val entrypoint = DartExecutor.DartEntrypoint(
+                loader.findAppBundlePath(),
+                "secondaryDisplayMain"
+            )
+            flutterEngine.dartExecutor.executeDartEntrypoint(entrypoint)
+        }
+    }
+
+    private fun setupMethodChannel(flutterEngine: FlutterEngine) {
+        methodChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CHANNEL_NAME
+        ).apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    METHOD_TRANSFER_DATA -> {
+                        Log.d(TAG, "Transferring data to main: ${call.arguments}")
+                        dataCallback(call.arguments)
+                        result.success(null)
+                    }
+                    else -> {
+                        Log.w(TAG, "Unhandled method: ${call.method}")
+                        result.notImplemented()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        cleanup()
+    }
+
+    override fun dismiss() {
+        cleanup()
+        super.dismiss()
+    }
+
+    private fun cleanup() {
+        methodChannel?.setMethodCallHandler(null)
+        methodChannel = null
+        
+        flutterView?.detachFromFlutterEngine()
+        flutterView = null
+    }
+}
